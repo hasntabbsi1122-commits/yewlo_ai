@@ -1,118 +1,116 @@
 # YEWLO AI
 
-A production-ready RAG assistant with two modes:
+A document-grounded question-answering assistant built with Retrieval-Augmented Generation (RAG). Upload a PDF, DOCX, TXT, or Markdown file and ask questions about it — answers are generated strictly from the content you provide, not from the model's general knowledge.
 
-- **FAQ Assistant** — answers questions from a curated FAQ spreadsheet (the original chatbot, rebranded and hardened).
-- **Document Chat** — upload your own PDF, DOCX, TXT, or Markdown files and ask questions answered *only* from those files. If the answer isn't in your documents, it says so instead of guessing.
+## Overview
 
----
+Most chatbots answer from whatever the underlying model happens to know, which makes them unreliable for anything tied to a specific document: a contract, a policy, a report, a research paper. YEWLO AI addresses this by retrieving relevant passages from the uploaded file before generating a response, and by refusing to answer when nothing relevant is found rather than guessing.
 
-## ⚠️ Before you do anything: rotate your API key
+The system runs as a Streamlit application backed by a Gemini embedding and generation model, with a FAISS vector index built per session from the documents a user uploads.
 
-The original project had a real Gemini API key hardcoded as a fallback value in the source file. That key has been **removed** from this codebase — the app now refuses to start without `GEMINI_API_KEY` set via environment variable. Because that key was exposed in a shared file, **treat it as compromised and generate a new one** at https://aistudio.google.com/apikey, then use the new key below.
-
----
-
-## Architecture
+## How it works
 
 ```
-Document Loader → Text Splitter → Embedding Model → Vector Store (FAISS) → Retriever → LLM Generation
+Upload → Text Extraction → Chunking → Embedding → FAISS Index → Retrieval → Generation
 ```
+
+1. **Text extraction** — PDF, DOCX, TXT, and Markdown files are parsed into plain text.
+2. **Chunking** — text is split into overlapping, paragraph/sentence-aware segments so context isn't cut mid-thought.
+3. **Embedding** — each chunk is embedded using a Gemini embedding model.
+4. **Indexing** — embeddings are stored in a FAISS cosine-similarity index, scoped to the current session.
+5. **Retrieval** — a user's question is embedded and matched against the index to pull the most relevant chunks.
+6. **Generation** — the retrieved chunks are passed to the generation model as context, with an explicit instruction not to answer from outside that context. If the top match falls below a similarity threshold, the app returns a fixed "not found in the uploaded documents" response instead of generating an answer.
+
+## Project structure
 
 ```
 yewlo_ai/
-├── app.py                  # Streamlit UI (both modes)
-├── config.py                # Central configuration, loads .env
+├── app.py                   # Streamlit application
+├── config.py                 # Configuration, loaded from environment variables
 ├── requirements.txt
 ├── .env.example
-├── nlc_faq.xlsx             # (you provide) FAQ source spreadsheet
 ├── core/
-│   ├── document_loader.py   # PDF / DOCX / TXT / MD text extraction + upload validation
-│   ├── text_splitter.py     # Paragraph/sentence-aware chunking with overlap
-│   ├── embeddings.py        # Gemini embedding wrapper with retries
-│   ├── vector_store.py      # FAISS cosine-similarity index
-│   ├── rag_pipeline.py      # Document RAG orchestration
-│   ├── faq_engine.py        # FAQ RAG orchestration (original chatbot logic)
-│   └── errors.py            # Shared exceptions + logger
+│   ├── document_loader.py    # File parsing and upload validation
+│   ├── text_splitter.py      # Chunking logic
+│   ├── embeddings.py         # Embedding calls with retry handling
+│   ├── vector_store.py       # FAISS index wrapper
+│   ├── rag_pipeline.py       # End-to-end retrieval and generation pipeline
+│   └── errors.py             # Custom exceptions and logging
 └── data/
-    ├── uploads/              # Uploaded files land here (gitignored)
-    ├── cache/                # FAQ embedding cache (gitignored)
-    └── vector_store/         # Reserved for persisted indexes (gitignored)
+    ├── uploads/               # Uploaded files (excluded from version control)
+    └── vector_store/          # Reserved for persisted indexes
 ```
 
-The pipeline is modular by design: to support a new file type, add one function to `core/document_loader.py`'s loader registry — nothing else needs to change. To swap embedding/LLM providers, only `core/embeddings.py` and the `genai.GenerativeModel` calls need updating.
+Adding support for a new file format requires a single loader function in `core/document_loader.py`; no other module needs to change. Swapping the embedding or generation provider is isolated to `core/embeddings.py` and the model calls in `core/rag_pipeline.py`.
 
-## What changed from the original project
+## Key design decisions
 
-- **Branding**: renamed from "NLC" to "YEWLO AI" everywhere (title, header, chat, sidebar, footer, config). The FAQ mode still refers to National Logistics Corporation as the *organization the FAQ is about*, since that's factual content, not the app's name.
-- **Removed the hardcoded API key** and made `GEMINI_API_KEY` a required environment variable.
-- **New Document Chat mode**: full upload → chunk → embed → FAISS index → retrieve → generate pipeline, isolated per session, with a hard "I could not find relevant information in the uploaded documents" fallback when retrieval confidence is low.
-- **Yellow & white UI theme**, chat-style interface (typing indicator, chat bubbles, auto-scroll via `st.chat_message`), upload progress, per-file status, clear-chat and reset-documents controls, empty states, and mobile-responsive banner.
-- **Reliability**: upload validation (type/size), retry logic on embedding calls, per-chunk failure tolerance (one bad chunk doesn't kill the whole document), structured logging, and typed custom exceptions instead of bare `except Exception` swallowing errors silently.
-- **Code quality**: split the original single 250-line script into a modular package with type hints, docstrings, and no duplicated logic between the FAQ and document flows (both share `core/embeddings.py`).
+- **Grounded answers only.** A similarity threshold gates generation — if retrieval doesn't return a confident match, the app says so instead of producing a plausible-sounding but unsupported answer.
+- **Per-chunk fault tolerance.** A single malformed or unembeddable chunk is skipped and logged rather than failing the entire document.
+- **Typed exceptions.** Document parsing, validation, and generation errors are raised as distinct exception types and surfaced to the user, instead of being swallowed by a generic `except Exception`.
+- **Session-scoped state.** Each session gets its own vector index, so uploads and answers from one user session never leak into another.
 
 ## Setup
 
-1. **Install dependencies** (Python 3.10+):
+Requires Python 3.10+.
+
+1. Install dependencies:
    ```bash
    pip install -r requirements.txt
    ```
 
-2. **Configure your API key**:
+2. Configure environment variables:
    ```bash
    cp .env.example .env
-   # then edit .env and set GEMINI_API_KEY=<your new key>
    ```
+   Set `GEMINI_API_KEY` in `.env` to a valid Gemini API key. The application will not start without it.
 
-3. **Add your FAQ spreadsheet** (for FAQ Assistant mode): place `nlc_faq.xlsx` in the project root with `Question` and `Answer` columns, or point `YEWLO_FAQ_EXCEL` in `.env` to a different filename/path.
-
-4. **Run locally**:
+3. Run locally:
    ```bash
    streamlit run app.py
    ```
-   Open the URL Streamlit prints (typically http://localhost:8501).
-
-## Deployment
-
-**Streamlit Community Cloud**
-1. Push this repo to GitHub (the `.gitignore` already excludes `.env` and uploaded/cached data).
-2. Create a new app pointing at `app.py`.
-3. In the app's "Secrets" settings, add:
-   ```toml
-   GEMINI_API_KEY = "your-new-key"
-   ```
-
-**Docker / any container host**
-```bash
-docker build -t yewlo-ai .
-docker run -p 8501:8501 --env-file .env yewlo-ai
-```
-(Add a `Dockerfile` with a `python:3.11-slim` base, `pip install -r requirements.txt`, and `CMD ["streamlit", "run", "app.py", "--server.port=8501", "--server.address=0.0.0.0"]` if you need containerized deployment — the app itself has no other infrastructure dependencies.)
-
-**Any other host (Render, Railway, EC2, etc.)**: set `GEMINI_API_KEY` as an environment variable and run `streamlit run app.py --server.port $PORT --server.address 0.0.0.0`.
+   Streamlit will print a local URL (typically `http://localhost:8501`).
 
 ## Configuration reference
 
-All tunables live in `.env` (see `.env.example`) and are read once at startup via `config.py`:
+All runtime settings are read from environment variables via `config.py`:
 
 | Variable | Default | Purpose |
 |---|---|---|
 | `GEMINI_API_KEY` | — (required) | Gemini API key |
 | `YEWLO_GEN_MODEL` | `gemini-2.5-flash` | Generation model |
 | `YEWLO_EMBED_MODEL` | `models/gemini-embedding-001` | Embedding model |
-| `YEWLO_FAQ_TOP_K` / `YEWLO_DOC_TOP_K` | `3` / `4` | Chunks retrieved per query |
-| `YEWLO_FAQ_THRESHOLD` / `YEWLO_DOC_THRESHOLD` | `0.55` / `0.45` | Minimum cosine similarity before answering |
-| `YEWLO_CHUNK_SIZE` / `YEWLO_CHUNK_OVERLAP` | `1000` / `150` | Document chunking (characters) |
-| `YEWLO_MAX_FILE_MB` | `20` | Max upload size |
-| `YEWLO_FAQ_EXCEL` | `nlc_faq.xlsx` | Path to the FAQ spreadsheet |
+| `YEWLO_DOC_TOP_K` | `4` | Chunks retrieved per query |
+| `YEWLO_DOC_THRESHOLD` | `0.45` | Minimum cosine similarity required before answering |
+| `YEWLO_CHUNK_SIZE` | `1000` | Chunk size, in characters |
+| `YEWLO_CHUNK_OVERLAP` | `150` | Overlap between adjacent chunks, in characters |
+| `YEWLO_MAX_FILE_MB` | `20` | Maximum upload size |
 
-## Known upstream note
+## Deployment
 
-`google-generativeai` (used here, same as the original project) is Google's deprecated SDK — it still works but no longer receives updates. When you have time, consider migrating to `google-genai`; the swap is isolated to `core/embeddings.py`, `core/faq_engine.py`, and `core/rag_pipeline.py`.
+**Docker**
+```bash
+docker build -t yewlo-ai .
+docker run -p 8501:8501 --env-file .env yewlo-ai
+```
 
-## Security notes
+**Streamlit Community Cloud**
+1. Push the repository to GitHub (`.env` and uploaded/cached data are excluded via `.gitignore`).
+2. Create a new app pointing at `app.py`.
+3. Add `GEMINI_API_KEY` under the app's Secrets settings.
 
-- API keys are only ever read from environment variables — never hardcoded.
-- Uploads are validated by extension and size before being written to disk or parsed.
-- Malformed documents (empty PDFs, corrupt files) raise a typed error and are reported per-file without crashing the app or other uploads in the same batch.
+**Any other host** (Render, Railway, EC2, etc.): set `GEMINI_API_KEY` as an environment variable and run:
+```bash
+streamlit run app.py --server.port $PORT --server.address 0.0.0.0
+```
+
+## Notes
+
+- API keys are read exclusively from environment variables and are never hardcoded.
+- Uploads are validated by file extension and size before being written to disk or parsed.
+- This project currently uses `google-generativeai`, which is in maintenance mode upstream. Migrating to `google-genai` is planned; the change is isolated to `core/embeddings.py` and `core/rag_pipeline.py`.
+
+## License
+
+Add a license file appropriate for your use case (MIT, Apache 2.0, or similar) if you intend for others to reuse this code.
 - `.env`, uploaded files, and embedding caches are excluded from version control via `.gitignore`.
